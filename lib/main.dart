@@ -73,7 +73,7 @@ List defaults() => [
   for (final (i, s) in routine.indexed)
     () {
       final a = s.split('|');
-      return {
+      return <String, dynamic>{
         'id': 't$i',
         'name': a[1],
         'time': int.parse(a[0]),
@@ -179,9 +179,36 @@ ThemeData theme(Brightness b) => ThemeData(
   ),
 );
 
+List<Map> dueTasks(List tasks, DateTime now) {
+  final minute = routineMinute(now.hour * 60 + now.minute);
+  int dueAt(Map t) {
+    if (t['state'] == 'Postponed') return t['later'] as int;
+    final d = DateTime.parse(fitnessDay(now));
+    final int m = t['time'];
+    return DateTime(
+      d.year,
+      d.month,
+      d.day + (m < 240 ? 1 : 0),
+      m ~/ 60,
+      m % 60,
+    ).millisecondsSinceEpoch;
+  }
+
+  return tasks
+      .cast<Map>()
+      .where(
+        (t) => t['state'] == 'Postponed'
+            ? dueAt(t) <= now.millisecondsSinceEpoch
+            : t['state'] == null && routineMinute(t['time']) <= minute,
+      )
+      .toList()
+    ..sort((a, b) => dueAt(b).compareTo(dueAt(a)));
+}
+
 class Garden extends StatefulWidget {
   final VoidCallback? onLock;
-  const Garden({super.key, this.onLock});
+  final bool prompts;
+  const Garden({super.key, this.onLock, this.prompts = true});
   @override
   State<Garden> createState() => _Garden();
 }
@@ -413,9 +440,195 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  bool busyPrompt = false, foreground = true, checkingPrompt = false;
+  final seen = <String>{};
+  Map? pendingAction;
+  void feedback(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+      );
+  }
+
+  Future<void> checkDue({bool opened = false, bool force = false}) async {
+    if (!mounted || today.isEmpty || !foreground) return;
+    if (checkingPrompt) {
+      if (opened) {
+        final payload = await bridge.invokeMethod('open');
+        if (payload is Map) pendingAction = payload;
+      }
+      return;
+    }
+    checkingPrompt = true;
+    try {
+      if (opened) {
+        final payload = await bridge.invokeMethod('open');
+        if (payload is Map) pendingAction = payload;
+      }
+      if (!mounted || busyPrompt || ModalRoute.of(context)?.isCurrent != true)
+        return;
+      final request = pendingAction;
+      pendingAction = null;
+      if (request != null && request['day'] != today) {
+        feedback('That reminder belongs to an earlier day.');
+        return;
+      }
+      if (request == null &&
+          !force &&
+          (!widget.prompts || db['prompts'] == false))
+        return;
+      final now = DateTime.now();
+      final due = dueTasks(tasks, now);
+      final available = due
+          .where((t) => force || !seen.contains(t['id']))
+          .toList();
+      Map? selected = request != null
+          ? tasks.where((v) => v['id'] == request['id']).firstOrNull
+          : available.firstOrNull;
+      if (selected == null) {
+        if (force) feedback('No unanswered tasks due right now.');
+        return;
+      }
+      final t = selected;
+      if (request != null &&
+          ['Done', 'Skipped', 'Not completed'].contains(t['state'])) {
+        feedback('Already reported. Tap the task to edit it.');
+        return;
+      }
+      busyPrompt = true;
+      final stamp = today;
+      if (!force) {
+        seen.addAll(due.map((v) => v['id'] as String));
+      } else {
+        seen.add(t['id']);
+      }
+      String? action = request?['action'];
+      if (action == null || action == 'open') {
+        action = await showDialog<String>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Did you complete this task?'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(t['name'], style: Theme.of(c).textTheme.titleLarge),
+                Text('Scheduled for ${clock(t['time'])}'),
+                if (due.length > 1)
+                  Text(
+                    '${due.length} tasks awaiting a report. Use Due on Today to review the rest.',
+                  ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Yes opens the report for required details. No records an incomplete task. You can change it later.',
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('Close'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(c, 'later'),
+                child: const Text('In 15 min'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(c, 'no'),
+                child: const Text('No'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, 'yes'),
+                child: const Text('Yes'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (!mounted || action == null || stamp != fitnessDay(DateTime.now()))
+        return;
+      if (action == 'yes' && t['type'] != 'note') {
+        await report(t);
+        return;
+      }
+      if (action == 'yes' && ['t16', 't17'].contains(t['id'])) {
+        await report(t);
+        return;
+      }
+      final old = Map<String, dynamic>.from(t);
+      final later = action == 'later';
+      if (later &&
+          DateTime.now()
+              .add(const Duration(minutes: 15))
+              .isAfter(nextReset(DateTime.now()))) {
+        feedback(
+          'A 15-minute delay crosses the 4 AM reset. Please report manually.',
+        );
+        return;
+      }
+      if (later && !db['alerts']) {
+        db['alerts'] = true;
+        await requestAlerts();
+      }
+      t['state'] = later
+          ? 'Postponed'
+          : action == 'yes'
+          ? 'Done'
+          : 'Not completed';
+      t['later'] = later
+          ? DateTime.now()
+                .add(const Duration(minutes: 15))
+                .millisecondsSinceEpoch
+          : 0;
+      if (later) seen.remove(t['id']);
+      t['reportedAt'] = DateTime.now().toIso8601String();
+      answer = '';
+      if (await save()) {
+        await dismiss(t);
+        feedback('${t['name']} • ${t['state']} saved');
+      } else {
+        t
+          ..clear()
+          ..addAll(old);
+        seen.remove(t['id']);
+        if (mounted) setState(() {});
+      }
+    } finally {
+      checkingPrompt = false;
+      busyPrompt = false;
+      if (mounted &&
+          foreground &&
+          pendingAction != null &&
+          ModalRoute.of(context)?.isCurrent == true)
+        unawaited(checkDue());
+    }
+  }
+
+  Future<void> requestAlerts() async {
+    if (!allowed) {
+      await bridge.invokeMethod('permission');
+    }
+  }
+
+  Future<void> dismiss(Map t) async {
+    try {
+      await bridge.invokeMethod('dismiss', t['id']);
+    } catch (_) {}
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && today.isNotEmpty) refresh();
+    foreground = state == AppLifecycleState.resumed;
+    if (state == AppLifecycleState.paused) seen.clear();
+    if (foreground && today.isNotEmpty) unawaited(resumeApp());
+  }
+
+  Future<void> resumeApp() async {
+    await refresh();
+    if (mounted) await checkDue(opened: true);
   }
 
   Future<void> load() async {
@@ -423,26 +636,36 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
     linked = connection == true;
     supportsFiles = connection != null;
     final raw = await bridge.invokeMethod('load');
+    if (!mounted) return;
     db = raw == null
-        ? {'plan': defaults(), 'days': {}, 'notes': {}, 'alerts': false}
+        ? <String, dynamic>{
+            'plan': defaults(),
+            'days': <String, dynamic>{},
+            'notes': <String, dynamic>{},
+            'alerts': true,
+          }
         : jsonDecode(raw);
     db['name'] ??= 'Jayesh';
+    final first = db['reminderSetup'] != true;
+    if (first && widget.prompts) db['alerts'] = true;
+    db['reminderSetup'] = true;
     await refresh();
+    if (!mounted) return;
     bridge.setMethodCallHandler((c) async {
-      await refresh();
-      if (mounted) open(c.arguments);
+      if (c.method == 'task') await resumeApp();
     });
-    open(await bridge.invokeMethod('open'));
-    timer = Timer.periodic(const Duration(minutes: 1), (_) => refresh());
-  }
-
-  void open(dynamic id) {
-    for (final t in tasks) {
-      if (t['id'] == id) {
-        report(t);
-        break;
-      }
-    }
+    timer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (!foreground) return;
+      await refresh();
+      await checkDue();
+    });
+    if (first && widget.prompts && !allowed && db['alerts'])
+      await requestAlerts();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) checkDue(opened: true);
+    });
+    setState(() {});
   }
 
   Future<void> refresh() async {
@@ -453,6 +676,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
     final current = DateTime.now();
     resetTimer = Timer(nextReset(current).difference(current), refresh);
     if (today != now) {
+      seen.clear();
       today = now;
       days[today] ??= {'tasks': jsonDecode(jsonEncode(db['plan']))};
       answer = '';
@@ -462,7 +686,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> save() async {
+  Future<bool> save() async {
     log['target'] = targetPercent;
     setState(() {});
     final alarms = jsonEncode([
@@ -473,21 +697,31 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
             'time': t['time'],
             'name': t['name'],
             'later': t['later'] ?? 0,
-            'skip': ['Done', 'Skipped', 'Postponed'].contains(t['state'])
+            'skip':
+                [
+                  'Done',
+                  'Skipped',
+                  'Postponed',
+                  'Not completed',
+                ].contains(t['state'])
                 ? today
                 : '',
           },
     ]);
     try {
-      await bridge.invokeMethod('save', jsonEncode(db));
-      if (mounted && supportsFiles) syncBook();
-      await bridge.invokeMethod('schedule', alarms);
-    } catch (e) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save or schedule: $e')),
-        );
+      final result = await bridge.invokeMethod('save', jsonEncode(db));
+      if (result == false) throw StateError('Database did not confirm save');
+    } catch (_) {
+      feedback('Could not save to the database. Please retry.');
+      return false;
     }
+    if (mounted && supportsFiles) unawaited(syncBook());
+    try {
+      await bridge.invokeMethod('schedule', alarms);
+    } catch (_) {
+      feedback('Saved locally. Could not schedule reminders.');
+    }
+    return true;
   }
 
   Widget head(String s) => Padding(
@@ -507,10 +741,13 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
     Widget Function(StateSetter) content,
     String? Function() submit, {
     VoidCallback? remove,
+    Map? reportTask,
   }) async {
     String? error;
+    bool saving = false;
     final stamp = today;
     await showDialog(
+      barrierDismissible: false,
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, update) => AlertDialog(
@@ -541,25 +778,60 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
                 child: const Text('Remove'),
               ),
             TextButton(
-              onPressed: () => Navigator.pop(c),
+              onPressed: saving ? null : () => Navigator.pop(c),
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () {
-                if (stamp != fitnessDay(DateTime.now())) {
-                  Navigator.pop(c);
-                  refresh();
-                  return;
-                }
-                final msg = submit();
-                if (msg != null) {
-                  update(() => error = msg);
-                  return;
-                }
-                save();
-                Navigator.pop(c);
-              },
-              child: const Text('Save'),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (stamp != fitnessDay(DateTime.now())) {
+                        Navigator.pop(c);
+                        refresh();
+                        return;
+                      }
+                      final old = reportTask == null
+                          ? null
+                          : Map<String, dynamic>.from(reportTask);
+                      final msg = submit();
+                      if (msg != null) {
+                        update(() => error = msg);
+                        return;
+                      }
+                      update(() => saving = true);
+                      if (reportTask?['state'] == 'Postponed' &&
+                          db['alerts'] == false) {
+                        db['alerts'] = true;
+                        await requestAlerts();
+                      }
+                      final ok = await save();
+                      if (!ok) {
+                        if (old != null && reportTask != null) {
+                          reportTask
+                            ..clear()
+                            ..addAll(old);
+                          if (mounted) setState(() {});
+                        }
+                        if (c.mounted)
+                          update(() {
+                            saving = false;
+                            error = 'Database save failed. Retry to keep this report.';
+                          });
+                        return;
+                      }
+                      if (reportTask != null) {
+                        await dismiss(reportTask);
+                        if (reportTask['state'] == 'Postponed')
+                          seen.remove(reportTask['id']);
+                      }
+                      if (c.mounted) Navigator.pop(c);
+                      feedback(
+                        reportTask == null
+                            ? 'Saved on this device'
+                            : '${reportTask['name']} • ${reportTask['state']} saved',
+                      );
+                    },
+              child: Text(saving ? 'Saving…' : 'Save'),
             ),
           ],
         ),
@@ -604,7 +876,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
       if (a != null) change(a.hour * 60 + a.minute);
     },
   );
-  void report(Map t) {
+  Future<void> report(Map t) {
     final u = unit(t), type = t['type'];
     final amount = TextEditingController(text: t['actual']?.toString()),
         note = TextEditingController(text: t['note']),
@@ -613,7 +885,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         reason = TextEditingController(text: t['reason']);
     int? when = t['when'];
     String action = 'Report';
-    form(
+    return form(
       t['name'],
       (set) => Column(
         children: [
@@ -649,7 +921,8 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
               field(note, switch (type) {
                 'meal' => 'What did you eat?',
                 'book' => 'What did you learn?',
-                'min' => 'Activity or topic',
+                'min' => 'Activity or topic (optional)',
+                'steps' => 'Notes (optional)',
                 _ => 'What did you do?',
               }, lines: 2),
           ],
@@ -666,10 +939,11 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
               (book.text.trim().isEmpty ||
                   (int.tryParse(pages.text) ?? 0) <= 0))
             return 'Add the title and pages read.';
-          if (!['clock', 'ml'].contains(type) && note.text.trim().isEmpty)
+          if (['note', 'meal', 'book'].contains(type) &&
+              note.text.trim().isEmpty)
             return 'Add a short report.';
           if (u.isNotEmpty && n! < t['goal']) status = 'Partial';
-          t.addAll({
+          t.addAll(<String, dynamic>{
             'actual': n,
             'note': note.text.trim(),
             'book': book.text,
@@ -681,10 +955,15 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
           status = 'Skipped';
           t['reason'] = reason.text;
         } else if (action.startsWith('Postpone')) {
+          if (DateTime.now()
+              .add(const Duration(minutes: 15))
+              .isAfter(nextReset(DateTime.now())))
+            return 'Choose an outcome before the 4 AM reset.';
           status = 'Postponed';
         } else {
           status = action;
         }
+        t['reportedAt'] = DateTime.now().toIso8601String();
         t['state'] = status;
         t['later'] = status == 'Postponed'
             ? DateTime.now()
@@ -694,6 +973,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         answer = '';
         return null;
       },
+      reportTask: t,
     );
   }
 
@@ -733,7 +1013,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         if (n < 1) return 'Set a positive target.';
         if (!must && !tasks.any((a) => a != item && a['must']))
           return 'Keep one essential activity.';
-        final spec = {
+        final spec = <String, dynamic>{
           'name': name.text.trim(),
           'time': time,
           'type': type,
@@ -745,7 +1025,7 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         db['plan'].removeWhere((a) => a['id'] == spec['id']);
         db['plan'].add(spec);
         if (item == null) {
-          tasks.add({...spec});
+          tasks.add(<String, dynamic>{...spec});
         } else {
           item.addAll(spec);
           if (['Done', 'Partial'].contains(item['state']) &&
@@ -811,6 +1091,8 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
   int get level => formIndex(completed, goalCount);
   void settings() {
     int limit = targetPercent;
+    bool prompts = db['prompts'] != false;
+    bool alerts = db['alerts'];
     final name = TextEditingController(text: db['name']);
     form(
       'Settings',
@@ -818,6 +1100,23 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           field(name, 'Profile name'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Due task pop-ups'),
+            value: prompts,
+            onChanged: (v) => update(() => prompts = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Daily reminders'),
+            value: alerts,
+            onChanged: (v) => update(() => alerts = v),
+          ),
+          if (!allowed)
+            TextButton(
+              onPressed: () => bridge.invokeMethod('settings'),
+              child: const Text('Allow notifications in Android'),
+            ),
           head('Daily minimum'),
           Text(
             '$limit%  •  ${requiredTasks(tasks.length, limit)} of ${tasks.length} tasks',
@@ -838,6 +1137,9 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         ],
       ),
       () {
+        db['prompts'] = prompts;
+        db['alerts'] = alerts;
+        if (alerts && !allowed) unawaited(requestAlerts());
         db['minimum'] = limit;
         db['name'] = name.text.trim();
         return null;
@@ -1092,6 +1394,13 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
         ),
       ),
       powerCard(),
+      if (db['alerts'] && !allowed)
+        ListTile(
+          leading: const Icon(Icons.notifications_off_outlined),
+          title: const Text('Allow task notifications'),
+          subtitle: const Text('Open Android settings to enable reminders.'),
+          onTap: () => bridge.invokeMethod('settings'),
+        ),
       if (next != null)
         ListTile(
           onTap: () => report(next),
@@ -1103,7 +1412,11 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          head('Today’s routine'),
+          Expanded(child: head('Today’s routine')),
+          TextButton(
+            onPressed: () => checkDue(force: true),
+            child: Text('Due (${dueTasks(tasks, now).length})'),
+          ),
           TextButton.icon(
             onPressed: () => edit(),
             icon: const Icon(Icons.add),
@@ -1318,6 +1631,11 @@ class _Garden extends State<Garden> with WidgetsBindingObserver {
       ),
       Text(answer),
       head('Preferences'),
+      if (!allowed)
+        TextButton(
+          onPressed: () => bridge.invokeMethod('settings'),
+          child: const Text('Open Android notification settings'),
+        ),
       entry(db, 'name'),
       SwitchListTile(
         title: const Text('Daily reminders'),

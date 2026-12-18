@@ -79,6 +79,7 @@ void main() {
       'plan': app.defaults(),
       'name': 'Jayesh',
       'alerts': true,
+      'prompts': false,
       'minimum': 80,
       'notes': {'Learning roadmap': 'Dart, Flutter and testing'},
     });

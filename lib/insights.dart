@@ -228,7 +228,136 @@ class Login extends StatefulWidget {
 class _Login extends State<Login> {
   final user = TextEditingController(text: 'Jayesh'),
       pass = TextEditingController();
-  bool busy = false, unlocked = false;
+  bool busy = false, unlocked = false, checking = true;
+  @override
+  void initState() {
+    super.initState();
+    restoreSession();
+  }
+
+  Future<void> restoreSession() async {
+    bool active = false;
+    try {
+      active = await bridge.invokeMethod('session') == true;
+    } catch (_) {}
+    if (mounted)
+      setState(() {
+        unlocked = active;
+        checking = false;
+      });
+  }
+
+  Future<void> signOut() async {
+    try {
+      if (await bridge.invokeMethod('logout') != true)
+        throw StateError('Sign out failed');
+      if (mounted)
+        setState(() {
+          unlocked = false;
+          error = '';
+        });
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not sign out. Try again.')),
+        );
+    }
+  }
+
+  Future<void> recovery() async {
+    final first = TextEditingController(), again = TextEditingController();
+    String? message;
+    bool saving = false;
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) => PopScope(
+          canPop: !saving,
+          child: AlertDialog(
+            title: const Text('Account recovery'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Your username is Jayesh. Confirm your phone screen lock to set a new password on this device. Your reports will stay here.',
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: first,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'New password',
+                      helperText: 'At least 10 characters',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: again,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm password',
+                    ),
+                  ),
+                  if (message != null)
+                    Text(
+                      message!,
+                      style: TextStyle(color: Theme.of(c).colorScheme.error),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(c),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (first.text.length < 10 ||
+                            first.text != again.text) {
+                          update(
+                            () => message = 'Use at least 10 characters and match both fields.',
+                          );
+                          return;
+                        }
+                        update(() => saving = true);
+                        try {
+                          final ok = await bridge.invokeMethod(
+                            'recover',
+                            first.text,
+                          );
+                          if (!c.mounted) return;
+                          if (ok == true) {
+                            user.text = 'Jayesh';
+                            pass.clear();
+                            Navigator.pop(c);
+                            setState(
+                              () => error = 'Password updated. Sign in with your new password.',
+                            );
+                            return;
+                          }
+                          message =
+                              'Verification cancelled. Password unchanged.';
+                        } on PlatformException catch (e) {
+                          message =
+                              e.message ?? 'Could not verify your device.';
+                        }
+                        if (c.mounted) update(() => saving = false);
+                      },
+                child: Text(saving ? 'Verifying…' : 'Verify & reset'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   String error = '';
   @override
   void dispose() {
@@ -261,8 +390,10 @@ class _Login extends State<Login> {
   }
 
   @override
-  Widget build(BuildContext context) => unlocked
-      ? Garden(onLock: () => setState(() => unlocked = false))
+  Widget build(BuildContext context) => checking
+      ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+      : unlocked
+      ? Garden(onLock: signOut)
       : Scaffold(
           body: SafeArea(
             child: Center(
@@ -299,6 +430,10 @@ class _Login extends State<Login> {
                     FilledButton(
                       onPressed: busy ? null : submit,
                       child: Text(busy ? 'Checking…' : 'Sign in'),
+                    ),
+                    TextButton(
+                      onPressed: busy ? null : recovery,
+                      child: const Text('Forgot username or password?'),
                     ),
                   ],
                 ),

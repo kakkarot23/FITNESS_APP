@@ -45,7 +45,9 @@ void main() {
       app.bridge,
       (c) async => c.method == 'enabled' ? true : null,
     );
-    await tester.pumpWidget(MaterialApp(home: const app.Garden()));
+    await tester.pumpWidget(
+      MaterialApp(home: const app.Garden(prompts: false)),
+    );
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.text('Wake up'),

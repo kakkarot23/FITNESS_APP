@@ -30,7 +30,7 @@ flutter devices
 flutter run
 ```
 
-3. Enter **Jayesh** and the password you chose. The helper prompts privately and writes a salt and PBKDF2 verifier to the ignored `signing/login.properties`. It refuses to replace an existing verifier. To change the build password, move the old file to a private location, rerun the helper and rebuild.
+3. Enter **Jayesh** and the password you chose. The helper prompts privately and writes a salt and PBKDF2 verifier to the ignored `signing/login.properties`. It refuses to replace an existing verifier. To change the initial build password, move the old file to a private location, rerun the helper and rebuild.
 4. Open the gear to set a display name and daily minimum. To enable alerts, open **Mentor → Preferences → Daily reminders** and allow Android notifications.
 
 <p>
@@ -39,6 +39,16 @@ flutter run
 </p>
 
 **Account scope.** This build has one local user. Changing the display name does not rename the login or create a second data store. Use **Profile → Sign out** to return to the login screen. The password gates the UI. It does not encrypt SQLite or Excel, and a distributed binary contains a password verifier. Use a unique password and keep personal builds private.
+
+## Reporting in version 1.3
+
+After one successful sign-in the app remembers this device until **Profile → Sign out**. The login screen has **Forgot username or password?**. It shows the local username and lets you choose a new password after confirming the Android device screen lock. Set up a PIN, pattern or password on the phone first. A reset is local to this installation and preserves the activity database. Anyone who can confirm the device credential can reset this local password.
+
+**Today → Due** opens the latest unanswered task. On launch, return to the app, or when a task becomes due, the app shows one check-in. The remaining tasks are available from Due. **Yes** completes simple checklist activities or opens the details required for a time, measurement, meal, reading or reflection. **No** saves Not completed. **In 15 min** postpones the prompt. **Close** leaves it unanswered. Use Settings to turn automatic pop-ups and scheduled notifications on or off separately.
+
+Allow notifications in Android. Expand a reminder to see Yes, No and 15 min. These actions bring the app forward for reporting. When signed out, sign in before answering. Delayed reminders from a prior routine day cannot overwrite the new day.
+
+For a manual correction, tap the activity name, choose Report, enter the actual total or details and tap Save. Wait for the saved message. If the local write fails, check the form and retry. A local save is independent of the Drive write.
 
 ## Daily routine
 
@@ -73,7 +83,7 @@ Tap the task itself to report progress. **Save** updates the current day's recor
   <a href="docs/screenshots/meal.png"><img src="docs/screenshots/meal.png" width="248" alt="Meal description"></a>
 </p>
 
-- **Exercise, study and meditation** use minutes and a description. **Walking** records manually entered steps and a note. No wearable or pedometer is required.
+- **Exercise, study and meditation** use minutes and an optional description. **Walking** records manually entered steps and an optional note. No wearable or pedometer is required.
 - **Meals** record what you ate. These entries are descriptive and do not calculate nutrients or calories.
 
 <p>

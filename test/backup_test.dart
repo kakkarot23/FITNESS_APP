@@ -35,9 +35,14 @@ void main() {
           : null,
     );
     await t.pumpWidget(const MaterialApp(home: app.Login()));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(TextField).last, 'fixture');
     await t.tap(find.text('Sign in'));
     await t.pumpAndSettle();
+    if (find.text('Close').evaluate().isNotEmpty) {
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+    }
     await t.tap(find.text('Progress'));
     await t.pumpAndSettle();
     for (final s in ['Pie', 'Bar', 'Trend']) {
