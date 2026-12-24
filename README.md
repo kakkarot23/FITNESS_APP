@@ -14,6 +14,16 @@ The home screen tracks two different achievements. **Goku** shows how many of to
 
 > The screenshots use the real Flutter widgets with 40 days of fictional activity data. Select an image to open it at full size. The Android file picker, Google account chooser and notification permission prompts belong to the device and vary by provider.
 
+## Output for version 1.3.0+4
+
+| Output | Result |
+| --- | --- |
+| Flutter tests | All 14 passed, including report persistence, check-ins and Excel recovery |
+| Android release | The last recorded release build produced a 55.9 MB APK at `build/app/outputs/flutter-apk/app-release.apk` |
+| Excel export | One `.xlsx` workbook with eight sheets, three charts and embedded recovery data |
+
+The gallery below includes 32 screenshots. Start with [Today](docs/screenshots/today.png), open a [water check-in](docs/screenshots/water.png), then review the [daily history](docs/screenshots/history.png).
+
 ## Build and run
 
 The repository contains the Android project, Dart source, artwork, tests and documentation. You supply your own local login password and Android signing credentials. The public source contains no personal APK or release key.
@@ -22,8 +32,8 @@ The repository contains the Android project, Dart source, artwork, tests and doc
 2. Clone the repository and create a private login verifier. Use `python3` or `py` if that is your Python command.
 
 ```sh
-git clone https://github.com/masterj23s25j27-sys/My_Fitness_App.git
-cd My_Fitness_App
+git clone https://github.com/kakkarot23/FITNESS_APP.git
+cd FITNESS_APP
 python tool/setup_login.py
 flutter pub get
 flutter devices
